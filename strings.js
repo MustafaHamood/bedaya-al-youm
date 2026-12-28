@@ -1,0 +1,47 @@
+(function () {
+  // All UI copy lives here so Arabic can be added cleanly in Phase 4.
+  const STRINGS = {
+    en: {
+      pageTitle: 'Bedaya — Start of Day',
+      appTitle: 'Bedaya',
+      tasksSectionLabel: 'Today tasks',
+      addPlaceholder: 'Add a task for today…',
+      addButton: 'Add',
+      addInputLabel: 'New task',
+      emptyTitle: 'A clear start',
+      emptyBody: 'No tasks yet. Write one below and begin your day calmly.',
+      markComplete: 'Mark task complete',
+      markIncomplete: 'Restore task',
+      deleteTask: 'Delete task',
+      summaryEmpty: '0 tasks',
+      summaryAllDone: 'All done',
+      summaryRemaining: '{count} left',
+      completedGroupLabel: 'Done today',
+    },
+  };
+
+  function getLang() {
+    return 'en';
+  }
+
+  function getDir(lang) {
+    return lang === 'ar' ? 'rtl' : 'ltr';
+  }
+
+  function t(key, vars) {
+    const lang = getLang();
+    const dict = STRINGS[lang] || STRINGS.en;
+    let text = dict[key] ?? STRINGS.en[key] ?? key;
+
+    if (vars) {
+      Object.keys(vars).forEach((name) => {
+        text = text.replaceAll(`{${name}}`, String(vars[name]));
+      });
+    }
+
+    return text;
+  }
+
+  window.BEDAYA_STRINGS = STRINGS;
+  window.BedayaI18n = { getLang, getDir, t };
+})();
