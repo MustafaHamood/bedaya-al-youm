@@ -1,5 +1,6 @@
 (function () {
   const STORAGE_KEY = 'bedaya.tasks.v1';
+  const MAX_PRIORITIES = 3;
 
   // Returns local calendar day as YYYY-MM-DD so "next day" matches the user's phone clock.
   function getDayKey(dateInput) {
@@ -8,6 +9,34 @@
     const month = String(date.getMonth() + 1).padStart(2, '0');
     const day = String(date.getDate()).padStart(2, '0');
     return `${year}-${month}-${day}`;
+  }
+
+  // Whole local calendar days since a task was created (never negative).
+  function getPendingAgeDays(createdAt) {
+    if (!createdAt) return null;
+    const created = new Date(createdAt);
+    if (Number.isNaN(created.getTime())) return null;
+
+    const now = new Date();
+    const todayMidnight = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate()
+    );
+    const createdMidnight = new Date(
+      created.getFullYear(),
+      created.getMonth(),
+      created.getDate()
+    );
+    const diffMs = todayMidnight.getTime() - createdMidnight.getTime();
+    return Math.max(0, Math.round(diffMs / 86400000));
+  }
+
+  function formatTaskAge(days, t) {
+    if (days === null) return '';
+    if (days === 0) return t('ageToday');
+    if (days === 1) return t('ageOneDay');
+    return t('ageDays', { count: days });
   }
 
   function createId() {
@@ -56,6 +85,26 @@
     path.setAttribute('d', 'M4.5 10.5L8.2 14.2L15.5 6');
     path.setAttribute('stroke', 'currentColor');
     path.setAttribute('stroke-width', '2.4');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function createStarIcon(filled) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', filled ? 'currentColor' : 'none');
+    svg.setAttribute('aria-hidden', 'true');
+
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute(
+      'd',
+      'M12 3.8l2.52 5.1 5.63.82-4.08 3.97.96 5.61L12 16.65 6.97 19.3l.96-5.61-4.08-3.97 5.63-.82L12 3.8z'
+    );
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.8');
     path.setAttribute('stroke-linecap', 'round');
     path.setAttribute('stroke-linejoin', 'round');
 
@@ -132,7 +181,8 @@
 
     let lastAddedId = null;
     let editingId = null;
-    let undoState = null;
+    let toastState = null;
+    let lastRenderedDay = getDayKey(new Date());
 
     const section = document.createElement('section');
     section.className = 'tasks-section';
@@ -141,7 +191,7 @@
     const listArea = document.createElement('div');
     section.appendChild(listArea);
 
-    // Undo Done toast (sits just above the fixed quick-add composer)
+    // Feedback toast (Undo Done & priority notices, sits above the fixed quick-add composer)
     const toast = document.createElement('div');
     toast.className = 'task-toast';
     toast.id = 'task-toast';
@@ -202,22 +252,32 @@
     document.body.appendChild(toast);
     document.body.appendChild(composer);
 
-    function hideUndoToast() {
-      if (undoState && undoState.timerId) {
-        clearTimeout(undoState.timerId);
+    function hideToast() {
+      if (toastState && toastState.timerId) {
+        clearTimeout(toastState.timerId);
       }
-      undoState = null;
+      toastState = null;
       toast.classList.remove('is-visible');
     }
 
-    function showUndoDoneToast(taskId) {
-      if (undoState && undoState.timerId) {
-        clearTimeout(undoState.timerId);
+    function showToast(message, options = {}) {
+      const undoTaskId = options.undoTaskId || null;
+      const duration = options.duration || (undoTaskId ? 5000 : 3200);
+
+      if (toastState && toastState.timerId) {
+        clearTimeout(toastState.timerId);
       }
-      toastMessage.textContent = t('doneToastMessage');
+
+      toastMessage.textContent = message;
+      toastUndoBtn.hidden = !undoTaskId;
       toast.classList.add('is-visible');
-      const timerId = setTimeout(hideUndoToast, 5000);
-      undoState = { taskId, timerId };
+      const timerId = setTimeout(hideToast, duration);
+      toastState = { undoTaskId, timerId };
+    }
+
+    function getActivePinnedCount() {
+      return tasks.filter((task) => !task.completedAt && Boolean(task.pinned))
+        .length;
     }
 
     function updateSummary() {
@@ -239,6 +299,7 @@
     function createEditTaskElement(task) {
       const li = document.createElement('li');
       li.className = 'task-item is-editing';
+      if (task.pinned) li.classList.add('is-priority');
       li.dataset.id = task.id;
 
       const editForm = document.createElement('form');
@@ -295,8 +356,9 @@
       return li;
     }
 
-    function createTaskElement(task) {
+    function createTaskElement(task, activePinnedCount) {
       const isCompleted = Boolean(task.completedAt);
+      const isPriority = !isCompleted && Boolean(task.pinned);
 
       if (!isCompleted && task.id === editingId) {
         return createEditTaskElement(task);
@@ -306,6 +368,7 @@
       li.className = 'task-item';
       li.dataset.id = task.id;
       if (isCompleted) li.classList.add('is-completed');
+      if (isPriority) li.classList.add('is-priority');
       if (task.id === lastAddedId) li.classList.add('is-entering');
 
       const toggleBtn = document.createElement('button');
@@ -329,35 +392,76 @@
       textEl.setAttribute('dir', 'auto');
       textEl.textContent = task.text;
 
-      const actions = document.createElement('div');
-      actions.className = 'task-actions';
-
-      if (!isCompleted) {
-        const editBtn = document.createElement('button');
-        editBtn.type = 'button';
-        editBtn.className = 'task-edit';
-        editBtn.setAttribute('aria-label', t('editTask'));
-        editBtn.appendChild(createEditIcon());
-        editBtn.addEventListener('click', () => startEdit(task.id));
-        actions.appendChild(editBtn);
-      }
-
       const deleteBtn = document.createElement('button');
       deleteBtn.type = 'button';
       deleteBtn.className = 'task-delete';
       deleteBtn.setAttribute('aria-label', t('deleteTask'));
       deleteBtn.appendChild(createTrashIcon());
       deleteBtn.addEventListener('click', () => deleteTask(task.id));
-      actions.appendChild(deleteBtn);
 
       li.appendChild(toggleBtn);
-      li.appendChild(textEl);
-      li.appendChild(actions);
+
+      if (isCompleted) {
+        li.appendChild(textEl);
+        li.appendChild(deleteBtn);
+        return li;
+      }
+
+      const content = document.createElement('div');
+      content.className = 'task-content';
+      content.appendChild(textEl);
+
+      const footer = document.createElement('div');
+      footer.className = 'task-footer';
+
+      const ageDays = getPendingAgeDays(task.createdAt);
+      const ageEl = document.createElement('span');
+      ageEl.className = 'task-age';
+      if (ageDays !== null && ageDays >= 2) {
+        ageEl.classList.add('is-overdue');
+      }
+      ageEl.textContent = formatTaskAge(ageDays, t);
+
+      const actions = document.createElement('div');
+      actions.className = 'task-actions';
+
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'task-pin';
+      if (isPriority) {
+        pinBtn.classList.add('is-pinned');
+      } else if (activePinnedCount >= MAX_PRIORITIES) {
+        pinBtn.classList.add('is-limit-reached');
+      }
+      pinBtn.setAttribute('aria-pressed', String(isPriority));
+      pinBtn.setAttribute(
+        'aria-label',
+        isPriority ? t('unpinTask') : t('pinTask')
+      );
+      pinBtn.appendChild(createStarIcon(isPriority));
+      pinBtn.addEventListener('click', () => togglePriority(task.id));
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'task-edit';
+      editBtn.setAttribute('aria-label', t('editTask'));
+      editBtn.appendChild(createEditIcon());
+      editBtn.addEventListener('click', () => startEdit(task.id));
+
+      actions.appendChild(pinBtn);
+      actions.appendChild(editBtn);
+      actions.appendChild(deleteBtn);
+
+      footer.appendChild(ageEl);
+      footer.appendChild(actions);
+      content.appendChild(footer);
+      li.appendChild(content);
 
       return li;
     }
 
     function render() {
+      lastRenderedDay = getDayKey(new Date());
       updateSummary();
 
       if (tasks.length === 0) {
@@ -385,16 +489,57 @@
       }
 
       const activeTasks = tasks.filter((task) => !task.completedAt);
+      const priorityTasks = activeTasks.filter((task) => Boolean(task.pinned));
+      const regularActiveTasks = activeTasks.filter(
+        (task) => !Boolean(task.pinned)
+      );
       const completedTasks = tasks.filter((task) => Boolean(task.completedAt));
+      const activePinnedCount = priorityTasks.length;
 
       const fragment = document.createDocumentFragment();
 
-      if (activeTasks.length > 0) {
+      if (priorityTasks.length > 0) {
+        const priorityHeader = document.createElement('div');
+        priorityHeader.className = 'tasks-group-header';
+
+        const priorityLabel = document.createElement('p');
+        priorityLabel.className = 'tasks-group-label tasks-group-label--priority';
+        priorityLabel.textContent = t('prioritiesGroupLabel');
+
+        const priorityCount = document.createElement('span');
+        priorityCount.className = 'tasks-group-count';
+        priorityCount.id = 'priority-count';
+        priorityCount.textContent = t('prioritiesCount', {
+          count: activePinnedCount,
+        });
+
+        priorityHeader.appendChild(priorityLabel);
+        priorityHeader.appendChild(priorityCount);
+
+        const priorityList = document.createElement('ul');
+        priorityList.className = 'tasks-list';
+        priorityList.id = 'priority-tasks-list';
+        priorityTasks.forEach((task) => {
+          priorityList.appendChild(createTaskElement(task, activePinnedCount));
+        });
+
+        fragment.appendChild(priorityHeader);
+        fragment.appendChild(priorityList);
+      }
+
+      if (regularActiveTasks.length > 0) {
+        if (priorityTasks.length > 0) {
+          const otherLabel = document.createElement('p');
+          otherLabel.className = 'tasks-group-label';
+          otherLabel.textContent = t('otherTasksGroupLabel');
+          fragment.appendChild(otherLabel);
+        }
+
         const activeList = document.createElement('ul');
         activeList.className = 'tasks-list';
         activeList.id = 'active-tasks-list';
-        activeTasks.forEach((task) => {
-          activeList.appendChild(createTaskElement(task));
+        regularActiveTasks.forEach((task) => {
+          activeList.appendChild(createTaskElement(task, activePinnedCount));
         });
         fragment.appendChild(activeList);
       }
@@ -408,7 +553,7 @@
         completedList.className = 'tasks-list';
         completedList.id = 'completed-tasks-list';
         completedTasks.forEach((task) => {
-          completedList.appendChild(createTaskElement(task));
+          completedList.appendChild(createTaskElement(task, activePinnedCount));
         });
 
         fragment.appendChild(groupLabel);
@@ -439,6 +584,7 @@
         text,
         createdAt: new Date().toISOString(),
         completedAt: null,
+        pinned: false,
       };
 
       editingId = null;
@@ -447,6 +593,24 @@
       saveTasks(tasks);
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function togglePriority(id) {
+      const task = tasks.find((item) => item.id === id);
+      if (!task || task.completedAt) return;
+
+      if (task.pinned) {
+        task.pinned = false;
+      } else {
+        if (getActivePinnedCount() >= MAX_PRIORITIES) {
+          showToast(t('priorityLimitReached'), { duration: 3000 });
+          return;
+        }
+        task.pinned = true;
+      }
+
+      saveTasks(tasks);
+      render();
     }
 
     function startEdit(id) {
@@ -476,12 +640,28 @@
       render();
     }
 
+    function restoreCompletedTask(task) {
+      let droppedPriority = false;
+      if (task.pinned && getActivePinnedCount() >= MAX_PRIORITIES) {
+        task.pinned = false;
+        droppedPriority = true;
+      }
+      task.completedAt = null;
+      return droppedPriority;
+    }
+
     function toggleTask(id) {
       const task = tasks.find((item) => item.id === id);
       if (!task) return;
 
       const markingDone = !task.completedAt;
-      task.completedAt = markingDone ? new Date().toISOString() : null;
+      let droppedPriority = false;
+
+      if (markingDone) {
+        task.completedAt = new Date().toISOString();
+      } else {
+        droppedPriority = restoreCompletedTask(task);
+      }
 
       if (editingId === id) {
         editingId = null;
@@ -491,29 +671,35 @@
       render();
 
       if (markingDone) {
-        showUndoDoneToast(id);
-      } else if (undoState && undoState.taskId === id) {
-        hideUndoToast();
+        showToast(t('doneToastMessage'), { undoTaskId: id, duration: 5000 });
+      } else if (droppedPriority) {
+        showToast(t('restoredWithoutPriority'), { duration: 3600 });
+      } else if (toastState && toastState.undoTaskId === id) {
+        hideToast();
       }
     }
 
     function undoDone() {
-      if (!undoState) return;
-      const task = tasks.find((item) => item.id === undoState.taskId);
-      hideUndoToast();
+      if (!toastState || !toastState.undoTaskId) return;
+      const task = tasks.find((item) => item.id === toastState.undoTaskId);
+      hideToast();
 
       if (!task || !task.completedAt) return;
-      task.completedAt = null;
+      const droppedPriority = restoreCompletedTask(task);
       saveTasks(tasks);
       render();
+
+      if (droppedPriority) {
+        showToast(t('restoredWithoutPriority'), { duration: 3600 });
+      }
     }
 
     function deleteTask(id) {
       if (editingId === id) {
         editingId = null;
       }
-      if (undoState && undoState.taskId === id) {
-        hideUndoToast();
+      if (toastState && toastState.undoTaskId === id) {
+        hideToast();
       }
       tasks = tasks.filter((item) => item.id !== id);
       saveTasks(tasks);
@@ -521,19 +707,26 @@
     }
 
     function syncDayRollover() {
+      const today = getDayKey(new Date());
       const cleaned = pruneExpiredCompleted(tasks);
-      if (cleaned.length !== tasks.length) {
+      const removedAny = cleaned.length !== tasks.length;
+
+      if (removedAny) {
         tasks = cleaned;
         if (editingId && !tasks.some((item) => item.id === editingId)) {
           editingId = null;
         }
         if (
-          undoState &&
-          !tasks.some((item) => item.id === undoState.taskId)
+          toastState &&
+          toastState.undoTaskId &&
+          !tasks.some((item) => item.id === toastState.undoTaskId)
         ) {
-          hideUndoToast();
+          hideToast();
         }
         saveTasks(tasks);
+      }
+
+      if (removedAny || today !== lastRenderedDay) {
         render();
       }
     }
@@ -545,7 +738,7 @@
       input.focus();
     });
 
-    // When the user reopens the tab the next day, remove yesterday's completed tasks.
+    // When the user reopens the tab the next day, remove yesterday's completed tasks and refresh task age.
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         syncDayRollover();
