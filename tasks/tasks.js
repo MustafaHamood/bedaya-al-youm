@@ -46,18 +46,41 @@
     return `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   }
 
+  // Never overwrite stored data we could not read: keep a copy of it first.
+  let canSave = true;
+  let dataWasDamaged = false;
+
   function loadTasks() {
+    let raw = null;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
+      raw = localStorage.getItem(STORAGE_KEY);
     } catch {
+      canSave = false;
       return [];
     }
+    if (!raw) return [];
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+
+    const isValid = (task) => Boolean(task) && typeof task.text === 'string';
+    if (Array.isArray(parsed) && parsed.every(isValid)) return parsed;
+
+    dataWasDamaged = true;
+    try {
+      localStorage.setItem(`${STORAGE_KEY}.damaged-${Date.now()}`, raw);
+    } catch {
+      canSave = false;
+    }
+    return Array.isArray(parsed) ? parsed.filter(isValid) : [];
   }
 
   function saveTasks(tasks) {
+    if (!canSave) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
     } catch {
@@ -262,17 +285,19 @@
 
     function showToast(message, options = {}) {
       const undoTaskId = options.undoTaskId || null;
-      const duration = options.duration || (undoTaskId ? 5000 : 3200);
+      const deleted = options.deleted || null;
+      const canUndo = Boolean(undoTaskId || deleted);
+      const duration = options.duration || (canUndo ? 5000 : 3200);
 
       if (toastState && toastState.timerId) {
         clearTimeout(toastState.timerId);
       }
 
       toastMessage.textContent = message;
-      toastUndoBtn.hidden = !undoTaskId;
+      toastUndoBtn.hidden = !canUndo;
       toast.classList.add('is-visible');
       const timerId = setTimeout(hideToast, duration);
-      toastState = { undoTaskId, timerId };
+      toastState = { undoTaskId, deleted, timerId };
     }
 
     function getActivePinnedCount() {
@@ -680,7 +705,21 @@
     }
 
     function undoDone() {
-      if (!toastState || !toastState.undoTaskId) return;
+      if (!toastState) return;
+
+      if (toastState.deleted) {
+        const { task: removed, index } = toastState.deleted;
+        hideToast();
+        if (removed.pinned && !removed.completedAt && getActivePinnedCount() >= MAX_PRIORITIES) {
+          removed.pinned = false;
+        }
+        tasks.splice(Math.min(index, tasks.length), 0, removed);
+        saveTasks(tasks);
+        render();
+        return;
+      }
+
+      if (!toastState.undoTaskId) return;
       const task = tasks.find((item) => item.id === toastState.undoTaskId);
       hideToast();
 
@@ -701,9 +740,12 @@
       if (toastState && toastState.undoTaskId === id) {
         hideToast();
       }
-      tasks = tasks.filter((item) => item.id !== id);
+      const index = tasks.findIndex((item) => item.id === id);
+      if (index === -1) return;
+      const [removed] = tasks.splice(index, 1);
       saveTasks(tasks);
       render();
+      showToast(t('deletedToastMessage'), { deleted: { task: removed, index } });
     }
 
     function syncDayRollover() {
@@ -745,7 +787,14 @@
       }
     });
 
+    // Also roll over if the app stays open past midnight.
+    setInterval(syncDayRollover, 60000);
+
     render();
+
+    if (dataWasDamaged) {
+      showToast(t('dataDamaged'), { duration: 8000 });
+    }
   }
 
   window.BedayaTasks = { init };
