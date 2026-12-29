@@ -56,11 +56,17 @@
         const tasksRoot = document.getElementById('tasks-root');
 
         titleEl.textContent = i18n.t('appTitle');
-        dateEl.textContent = new Intl.DateTimeFormat(lang, {
-          weekday: 'long',
-          month: 'short',
-          day: 'numeric',
-        }).format(new Date());
+        function updateDate() {
+          dateEl.textContent = new Intl.DateTimeFormat(lang, {
+            weekday: 'long',
+            month: 'short',
+            day: 'numeric',
+          }).format(new Date());
+        }
+
+        updateDate();
+        setInterval(updateDate, 60000);
+        document.addEventListener('visibilitychange', updateDate);
 
         window.BedayaTasks.init(tasksRoot, { summaryEl });
       })();

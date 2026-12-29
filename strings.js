@@ -19,6 +19,8 @@
       deleteTask: 'Delete task',
       doneToastMessage: 'Task marked done',
       undoButton: 'Undo',
+      deletedToastMessage: 'Task deleted',
+      dataDamaged: 'Some saved data could not be read. A copy was kept.',
       prioritiesGroupLabel: 'Top priorities',
       prioritiesCount: '{count}/3',
       otherTasksGroupLabel: 'Other tasks',
