@@ -7,6 +7,8 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
     <meta name="theme-color" content="#fbf8f3" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="icon-192.png" />
     <link
       rel="icon"
       type="image/svg+xml"
@@ -68,8 +70,23 @@
         setInterval(updateDate, 60000);
         document.addEventListener('visibilitychange', updateDate);
 
+        const langBtn = document.createElement('button');
+        langBtn.type = 'button';
+        langBtn.className = 'lang-toggle';
+        langBtn.textContent = lang === 'ar' ? 'English' : 'العربية';
+        langBtn.addEventListener('click', () => {
+          i18n.setLang(lang === 'ar' ? 'en' : 'ar');
+          location.reload();
+        });
+        document.querySelector('.app-header').appendChild(langBtn);
+
         window.BedayaTasks.init(tasksRoot, { summaryEl });
       })();
+    </script>
+    <script>
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('sw.js');
+      }
     </script>
   </body>
 </html>
