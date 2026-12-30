@@ -19,6 +19,12 @@
       deleteTask: 'Delete task',
       doneToastMessage: 'Task marked done',
       undoButton: 'Undo',
+      exportButton: 'Export backup',
+      importButton: 'Import backup',
+      exportedToastMessage: 'Backup saved to Downloads',
+      importedToastMessage: 'Backup imported',
+      importInvalid: 'This file is not a Bedaya backup',
+      importConfirm: 'Replace your current tasks with this backup?',
       deletedToastMessage: 'Task deleted',
       dataDamaged: 'Some saved data could not be read. A copy was kept.',
       prioritiesGroupLabel: 'Top priorities',
@@ -36,10 +42,65 @@
       summaryRemaining: '{count} left',
       completedGroupLabel: 'Done today',
     },
+    ar: {
+      pageTitle: 'بداية — بداية اليوم',
+      appTitle: 'بداية',
+      tasksSectionLabel: 'مهام اليوم',
+      addPlaceholder: 'أضف مهمة لليوم…',
+      addButton: 'إضافة',
+      addInputLabel: 'مهمة جديدة',
+      emptyTitle: 'بداية هادية',
+      emptyBody: 'مفيش مهام لسه. اكتب واحدة تحت وابدأ يومك بهدوء.',
+      markComplete: 'علّم المهمة كمنجزة',
+      markIncomplete: 'استرجع المهمة',
+      editTask: 'تعديل المهمة',
+      editInputLabel: 'تعديل نص المهمة',
+      saveEdit: 'حفظ',
+      cancelEdit: 'إلغاء',
+      deleteTask: 'حذف المهمة',
+      doneToastMessage: 'تم إنجاز المهمة',
+      undoButton: 'تراجع',
+      exportButton: 'تصدير نسخة احتياطية',
+      importButton: 'استيراد نسخة احتياطية',
+      exportedToastMessage: 'النسخة اتحفظت في التنزيلات',
+      importedToastMessage: 'النسخة اتستوردت',
+      importInvalid: 'الملف ده مش نسخة احتياطية من بداية',
+      importConfirm: 'تستبدل مهامك الحالية بالنسخة دي؟',
+      deletedToastMessage: 'تم حذف المهمة',
+      dataDamaged: 'في بيانات محفوظة متقدرتش تتقري. اتحفظت نسخة منها.',
+      prioritiesGroupLabel: 'أهم 3 أولويات',
+      prioritiesCount: '{count}/3',
+      otherTasksGroupLabel: 'مهام تانية',
+      pinTask: 'ضيفها لأهم 3 أولويات',
+      unpinTask: 'شيلها من أهم 3 أولويات',
+      priorityLimitReached: 'تقدر تختار 3 أولويات بس',
+      restoredWithoutPriority: 'اترجعت — الأولويات الـ3 مليانة',
+      ageToday: 'اتضافت النهاردة',
+      ageOneDay: 'مستنية يوم',
+      ageDays: 'مستنية {count} أيام',
+      summaryEmpty: '0 مهام',
+      summaryAllDone: 'خلصنا كله',
+      summaryRemaining: 'فاضل {count}',
+      completedGroupLabel: 'اتعملت النهاردة',
+    },
   };
 
   function getLang() {
+    try {
+      const saved = localStorage.getItem('bedaya.lang');
+      if (saved === 'ar' || saved === 'en') return saved;
+    } catch {
+      // Storage unavailable: fall back to English.
+    }
     return 'en';
+  }
+
+  function setLang(lang) {
+    try {
+      localStorage.setItem('bedaya.lang', lang);
+    } catch {
+      // Ignore: the choice just won't be remembered.
+    }
   }
 
   function getDir(lang) {
@@ -61,5 +122,5 @@
   }
 
   window.BEDAYA_STRINGS = STRINGS;
-  window.BedayaI18n = { getLang, getDir, t };
+  window.BedayaI18n = { getLang, setLang, getDir, t };
 })();
