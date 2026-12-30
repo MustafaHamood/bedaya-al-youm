@@ -30,10 +30,13 @@
   </head>
   <body>
     <div class="app-shell">
+      <nav class="app-nav" id="app-nav" aria-label="Bedaya"></nav>
+
       <header class="app-header">
         <div class="app-header__text">
           <p class="app-date" id="app-date"></p>
           <h1 class="app-title" id="app-title"></h1>
+          <p class="app-tagline" id="app-tagline"></p>
         </div>
         <div class="app-status" id="tasks-summary" aria-live="polite"></div>
       </header>
@@ -57,7 +60,23 @@
         const summaryEl = document.getElementById('tasks-summary');
         const tasksRoot = document.getElementById('tasks-root');
 
-        titleEl.textContent = i18n.t('appTitle');
+        const taglineEl = document.getElementById('app-tagline');
+        const navEl = document.getElementById('app-nav');
+        const VIEWS = [
+          ['nest', i18n.t('nestNav')],
+          ['today', i18n.t('todayNav')],
+        ];
+
+        function showView(view) {
+          const current = VIEWS.find((item) => item[0] === view) || VIEWS[0];
+          titleEl.textContent = current[1];
+          taglineEl.textContent = view === 'nest' ? i18n.t('nestTagline') : '';
+          navEl.querySelectorAll('button').forEach((btn) => {
+            if (btn.dataset.view === view) btn.setAttribute('aria-current', 'page');
+            else btn.removeAttribute('aria-current');
+          });
+          window.BedayaTasks.setView(view);
+        }
         function updateDate() {
           dateEl.textContent = new Intl.DateTimeFormat(lang, {
             weekday: 'long',
@@ -81,6 +100,16 @@
         document.querySelector('.app-header').appendChild(langBtn);
 
         window.BedayaTasks.init(tasksRoot, { summaryEl });
+
+        VIEWS.forEach(([key, label]) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.dataset.view = key;
+          btn.textContent = label;
+          btn.addEventListener('click', () => showView(key));
+          navEl.appendChild(btn);
+        });
+        showView('nest');
       })();
     </script>
     <script src="adhan.js"></script>
