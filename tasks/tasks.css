@@ -604,3 +604,150 @@
   cursor: pointer;
   align-self: flex-start;
 }
+
+/* Nest / Today navigation */
+.app-tagline {
+  margin: 4px 0 0;
+  font-size: 0.9rem;
+  opacity: 0.65;
+}
+
+.app-tagline:empty {
+  display: none;
+}
+
+.app-nav {
+  display: flex;
+  gap: 6px;
+  margin-block-end: 18px;
+}
+
+.app-nav button {
+  font: inherit;
+  font-size: 0.9rem;
+  padding: 10px 16px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+}
+
+.app-nav button[aria-current="page"] {
+  opacity: 1;
+  font-weight: 700;
+  border-color: currentColor;
+}
+
+.task-chips {
+  display: flex;
+  gap: 8px;
+  padding-inline: 0;
+  margin-block-end: 8px;
+}
+
+.task-chip-btn {
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(39, 110, 97, 0.4);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.task-chip-btn.is-listening {
+  background: #276e61;
+  border-color: #276e61;
+  color: #fff;
+}
+
+.task-move {
+  font: inherit;
+  font-size: 0.75rem;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+}
+
+.task-text[data-voice]::after {
+  content: " · " attr(data-voice);
+  font-size: 0.75em;
+  opacity: 0.6;
+}
+
+/* Phones: tabs at the bottom, quick capture sits above them */
+@media (max-width: 899px) {
+  .app-nav {
+    position: fixed;
+    inset-inline: 0;
+    inset-block-end: 0;
+    z-index: 30;
+    margin: 0;
+    justify-content: space-around;
+    padding: 6px 12px calc(env(safe-area-inset-bottom, 0px) + 6px);
+    background-color: var(--bg-composer);
+    border-block-start: 1px solid var(--border-subtle);
+  }
+
+  .app-nav button {
+    flex: 1;
+  }
+
+  .task-composer {
+    inset-block-end: calc(58px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Desktop: sidebar on the left */
+@media (min-width: 900px) {
+  .app-shell {
+    display: grid;
+    grid-template-columns: 200px minmax(0, 1fr);
+    column-gap: 36px;
+    align-items: start;
+    max-width: 1040px;
+  }
+
+  .app-nav {
+    grid-column: 1;
+    grid-row: 1 / span 3;
+    flex-direction: column;
+    position: sticky;
+    top: 28px;
+    margin: 0;
+  }
+
+  .app-nav button {
+    text-align: start;
+    width: 100%;
+    border-radius: 14px;
+    padding: 12px 16px;
+  }
+
+  .app-header {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .app-shell > .prayer-card {
+    grid-column: 2;
+    grid-row: 2;
+    margin-inline: 0;
+  }
+
+  .app-main {
+    grid-column: 2;
+    grid-row: 3;
+  }
+
+  .task-composer {
+    inset-inline-start: 236px;
+  }
+}

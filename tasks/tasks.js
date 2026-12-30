@@ -46,10 +46,30 @@
     return `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   }
 
+  let api = null;
+  let migratedRaw = null;
+  // Last saved fingerprint per task, used to set updatedAt only on real changes.
+  const lastSeen = new Map();
+
+  function normalizeTask(item) {
+    const now = new Date().toISOString();
+    return {
+      id: typeof item.id === 'string' ? item.id : createId(),
+      text: item.text,
+      createdAt: item.createdAt || now,
+      updatedAt: item.updatedAt || item.createdAt || now,
+      completedAt: item.completedAt || null,
+      pinned: Boolean(item.pinned) && !item.completedAt,
+      destination: item.destination === 'nest' ? 'nest' : 'today',
+      source: item.source === 'voice' ? 'voice' : 'text',
+    };
+  }
+
   // Never overwrite stored data we could not read: keep a copy of it first.
   let canSave = true;
   let dataWasDamaged = false;
 
+  // Stored format v2: { schemaVersion: 2, tasks: [...] }. Format v1 was a bare array.
   function loadTasks() {
     let raw = null;
     try {
@@ -67,8 +87,16 @@
       parsed = null;
     }
 
+    let list = null;
+    if (Array.isArray(parsed)) {
+      list = parsed;
+      migratedRaw = raw;
+    } else if (parsed && Array.isArray(parsed.tasks)) {
+      list = parsed.tasks;
+    }
+
     const isValid = (task) => Boolean(task) && typeof task.text === 'string';
-    if (Array.isArray(parsed) && parsed.every(isValid)) return parsed;
+    if (list && list.every(isValid)) return list.map(normalizeTask);
 
     dataWasDamaged = true;
     try {
@@ -76,13 +104,24 @@
     } catch {
       canSave = false;
     }
-    return Array.isArray(parsed) ? parsed.filter(isValid) : [];
+    return list ? list.filter(isValid).map(normalizeTask) : [];
   }
 
   function saveTasks(tasks) {
     if (!canSave) return;
+    const now = new Date().toISOString();
+    tasks.forEach((task) => {
+      const fingerprint = JSON.stringify({ ...task, updatedAt: null });
+      if (lastSeen.has(task.id) && lastSeen.get(task.id) !== fingerprint) {
+        task.updatedAt = now;
+      }
+      lastSeen.set(task.id, fingerprint);
+    });
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ schemaVersion: 2, tasks })
+      );
     } catch {
       // Ignore storage quota/privacy mode errors gracefully.
     }
@@ -200,9 +239,18 @@
     const summaryEl = options.summaryEl || null;
 
     let tasks = pruneExpiredCompleted(loadTasks());
+    if (migratedRaw) {
+      try {
+        localStorage.setItem(`${STORAGE_KEY}.backup-v1-${Date.now()}`, migratedRaw);
+      } catch {
+        canSave = false;
+      }
+    }
     saveTasks(tasks);
 
     let lastAddedId = null;
+    let view = 'nest';
+    let voiceUsed = false;
     let editingId = null;
     let toastState = null;
     let lastRenderedDay = getDayKey(new Date());
@@ -213,6 +261,36 @@
 
     const listArea = document.createElement('div');
     section.appendChild(listArea);
+
+    // Backup bar: export tasks to a file, or import them back.
+    const backupBar = document.createElement('div');
+    backupBar.className = 'backup-bar';
+
+    const exportBtn = document.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.className = 'backup-btn';
+    exportBtn.textContent = t('exportButton');
+    exportBtn.addEventListener('click', exportTasks);
+
+    const importBtn = document.createElement('button');
+    importBtn.type = 'button';
+    importBtn.className = 'backup-btn';
+    importBtn.textContent = t('importButton');
+
+    const importInput = document.createElement('input');
+    importInput.type = 'file';
+    importInput.accept = 'application/json,.json';
+    importInput.hidden = true;
+    importBtn.addEventListener('click', () => importInput.click());
+    importInput.addEventListener('change', (event) => {
+      importTasks(event.target.files[0]);
+      event.target.value = '';
+    });
+
+    backupBar.appendChild(exportBtn);
+    backupBar.appendChild(importBtn);
+    backupBar.appendChild(importInput);
+    section.appendChild(backupBar);
 
     // Feedback toast (Undo Done & priority notices, sits above the fixed quick-add composer)
     const toast = document.createElement('div');
@@ -264,12 +342,72 @@
     addBtn.id = 'task-add-btn';
     addBtn.className = 'task-add-btn';
     addBtn.type = 'submit';
-    addBtn.textContent = t('addButton');
+    addBtn.textContent = t('captureButton');
 
     form.appendChild(inputLabel);
     form.appendChild(input);
     form.appendChild(addBtn);
     composer.appendChild(form);
+
+    // Quick capture chips: Speak (voice to text) and Type (focus the field).
+    const chipRow = document.createElement('div');
+    chipRow.className = 'task-chips';
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognizer = null;
+
+    const micBtn = document.createElement('button');
+    micBtn.type = 'button';
+    micBtn.className = 'task-chip-btn';
+    micBtn.textContent = t('speakButton');
+    if (!SpeechRec) micBtn.hidden = true;
+    micBtn.addEventListener('click', () => {
+      if (recognizer) {
+        recognizer.stop();
+        return;
+      }
+      const rec = new SpeechRec();
+      rec.lang = window.BedayaI18n.getLang() === 'ar' ? 'ar-EG' : 'en-US';
+      rec.interimResults = true;
+      rec.continuous = false;
+      const base = input.value ? `${input.value} ` : '';
+      let finalText = '';
+      rec.onresult = (event) => {
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const piece = event.results[i];
+          if (piece.isFinal) finalText += piece[0].transcript;
+          else interim += piece[0].transcript;
+        }
+        input.value = base + finalText + interim;
+        voiceUsed = true;
+      };
+      rec.onerror = (event) => {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          showToast(t('micDenied'), { duration: 5000 });
+        } else if (event.error === 'network') {
+          showToast(t('voiceNeedsInternet'), { duration: 5000 });
+        }
+      };
+      rec.onend = () => {
+        recognizer = null;
+        micBtn.classList.remove('is-listening');
+        micBtn.textContent = t('speakButton');
+      };
+      recognizer = rec;
+      micBtn.classList.add('is-listening');
+      micBtn.textContent = t('stopButton');
+      rec.start();
+    });
+
+    const typeBtn = document.createElement('button');
+    typeBtn.type = 'button';
+    typeBtn.className = 'task-chip-btn';
+    typeBtn.textContent = t('typeButton');
+    typeBtn.addEventListener('click', () => input.focus());
+
+    chipRow.appendChild(micBtn);
+    chipRow.appendChild(typeBtn);
+    composer.insertBefore(chipRow, form);
 
     container.replaceChildren(section);
     document.body.appendChild(toast);
@@ -307,8 +445,9 @@
 
     function updateSummary() {
       if (!summaryEl) return;
-      const total = tasks.length;
-      const remaining = tasks.filter((task) => !task.completedAt).length;
+      const inView = tasks.filter((task) => task.destination === view);
+      const total = inView.length;
+      const remaining = inView.filter((task) => !task.completedAt).length;
 
       summaryEl.classList.toggle('is-empty', total === 0);
 
@@ -414,6 +553,7 @@
 
       const textEl = document.createElement('p');
       textEl.className = 'task-text';
+      if (task.source === 'voice') textEl.dataset.voice = t('voiceLabel');
       textEl.setAttribute('dir', 'auto');
       textEl.textContent = task.text;
 
@@ -473,6 +613,14 @@
       editBtn.appendChild(createEditIcon());
       editBtn.addEventListener('click', () => startEdit(task.id));
 
+      if (!isCompleted) {
+        const moveBtn = document.createElement('button');
+        moveBtn.type = 'button';
+        moveBtn.className = 'task-move';
+        moveBtn.textContent = task.destination === 'nest' ? t('moveToToday') : t('moveToNest');
+        moveBtn.addEventListener('click', () => moveTask(task.id));
+        actions.appendChild(moveBtn);
+      }
       actions.appendChild(pinBtn);
       actions.appendChild(editBtn);
       actions.appendChild(deleteBtn);
@@ -489,7 +637,8 @@
       lastRenderedDay = getDayKey(new Date());
       updateSummary();
 
-      if (tasks.length === 0) {
+      const inViewCount = tasks.filter((task) => task.destination === view).length;
+      if (inViewCount === 0) {
         const empty = document.createElement('div');
         empty.className = 'tasks-empty';
         empty.id = 'tasks-empty';
@@ -500,11 +649,11 @@
 
         const title = document.createElement('h2');
         title.className = 'tasks-empty__title';
-        title.textContent = t('emptyTitle');
+        title.textContent = t(view === 'nest' ? 'nestEmptyTitle' : 'todayEmptyTitle');
 
         const body = document.createElement('p');
         body.className = 'tasks-empty__body';
-        body.textContent = t('emptyBody');
+        body.textContent = t(view === 'nest' ? 'nestEmptyBody' : 'todayEmptyBody');
 
         empty.appendChild(iconWrap);
         empty.appendChild(title);
@@ -513,12 +662,13 @@
         return;
       }
 
-      const activeTasks = tasks.filter((task) => !task.completedAt);
+      const inView = tasks.filter((task) => task.destination === view);
+      const activeTasks = inView.filter((task) => !task.completedAt);
       const priorityTasks = activeTasks.filter((task) => Boolean(task.pinned));
       const regularActiveTasks = activeTasks.filter(
         (task) => !Boolean(task.pinned)
       );
-      const completedTasks = tasks.filter((task) => Boolean(task.completedAt));
+      const completedTasks = inView.filter((task) => Boolean(task.completedAt));
       const activePinnedCount = priorityTasks.length;
 
       const fragment = document.createDocumentFragment();
@@ -600,7 +750,7 @@
       }
     }
 
-    function addTask(rawText) {
+    function addTask(rawText, source = 'text') {
       const text = rawText.trim();
       if (!text) return;
 
@@ -608,8 +758,11 @@
         id: createId(),
         text,
         createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
         completedAt: null,
         pinned: false,
+        destination: view === 'today' ? 'today' : 'nest',
+        source: source === 'voice' ? 'voice' : 'text',
       };
 
       editingId = null;
@@ -635,6 +788,21 @@
       }
 
       saveTasks(tasks);
+      render();
+    }
+
+    function moveTask(id) {
+      const task = tasks.find((item) => item.id === id);
+      if (!task) return;
+      task.destination = task.destination === 'nest' ? 'today' : 'nest';
+      if (editingId === id) editingId = null;
+      saveTasks(tasks);
+      render();
+    }
+
+    function setView(next) {
+      view = next;
+      editingId = null;
       render();
     }
 
@@ -748,6 +916,61 @@
       showToast(t('deletedToastMessage'), { deleted: { task: removed, index } });
     }
 
+    function exportTasks() {
+      const data = JSON.stringify(
+        { app: 'bedaya', version: 2, exportedAt: new Date().toISOString(), tasks },
+        null,
+        2
+      );
+      const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `bedaya-backup-${getDayKey(new Date())}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(t('exportedToastMessage'));
+    }
+
+    function importTasks(file) {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(reader.result);
+        } catch {
+          parsed = null;
+        }
+        const list = Array.isArray(parsed)
+          ? parsed
+          : parsed && Array.isArray(parsed.tasks)
+            ? parsed.tasks
+            : null;
+        if (!list || !list.every((item) => item && typeof item.text === 'string')) {
+          showToast(t('importInvalid'), { duration: 4000 });
+          return;
+        }
+        if (!window.confirm(t('importConfirm'))) return;
+
+        tasks = list.map((item) => normalizeTask({ ...item, text: item.text.trim() || '…' }));
+        let pinnedCount = 0;
+        tasks.forEach((item) => {
+          if (!item.pinned) return;
+          if (pinnedCount >= MAX_PRIORITIES) item.pinned = false;
+          else pinnedCount += 1;
+        });
+        tasks = pruneExpiredCompleted(tasks);
+        editingId = null;
+        hideToast();
+        saveTasks(tasks);
+        render();
+        showToast(t('importedToastMessage'));
+      };
+      reader.readAsText(file);
+    }
+
     function syncDayRollover() {
       const today = getDayKey(new Date());
       const cleaned = pruneExpiredCompleted(tasks);
@@ -775,7 +998,8 @@
 
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      addTask(input.value);
+      addTask(input.value, voiceUsed ? 'voice' : 'text');
+      voiceUsed = false;
       input.value = '';
       input.focus();
     });
@@ -790,6 +1014,8 @@
     // Also roll over if the app stays open past midnight.
     setInterval(syncDayRollover, 60000);
 
+    api = { setView };
+
     render();
 
     if (dataWasDamaged) {
@@ -797,5 +1023,10 @@
     }
   }
 
-  window.BedayaTasks = { init };
+  window.BedayaTasks = {
+    init,
+    setView: (next) => {
+      if (api) api.setView(next);
+    },
+  };
 })();
