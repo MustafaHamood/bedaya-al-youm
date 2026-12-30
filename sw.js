@@ -1,5 +1,5 @@
 // Network first, so updates show up when online; the saved copy is used when offline.
-const CACHE = 'bedaya-v1';
+const CACHE = 'bedaya-v2';
 const FILES = [
   './',
   'index.html',
@@ -10,6 +10,9 @@ const FILES = [
   'manifest.webmanifest',
   'icon-192.png',
   'icon-512.png',
+  'adhan.js',
+  'prayer.js',
+  'adhkar.png',
 ];
 
 self.addEventListener('install', (event) => {
