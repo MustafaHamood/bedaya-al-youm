@@ -360,9 +360,22 @@
     micBtn.className = 'task-chip-btn';
     micBtn.textContent = t('speakButton');
     if (!SpeechRec) micBtn.hidden = true;
+    // Put the Speak button back to its idle state, whatever ended the session.
+    function resetMic() {
+      recognizer = null;
+      micBtn.classList.remove('is-listening');
+      micBtn.textContent = t('speakButton');
+    }
+
     micBtn.addEventListener('click', () => {
       if (recognizer) {
-        recognizer.stop();
+        // A session is still marked as running: stop it and reset, so the next tap starts fresh.
+        try {
+          recognizer.abort();
+        } catch {
+          // Already stopped.
+        }
+        resetMic();
         return;
       }
       const rec = new SpeechRec();
@@ -386,12 +399,12 @@
           showToast(t('micDenied'), { duration: 5000 });
         } else if (event.error === 'network') {
           showToast(t('voiceNeedsInternet'), { duration: 5000 });
+        } else if (event.error === 'no-speech' || event.error === 'audio-capture') {
+          showToast(t('voiceNoSpeech'), { duration: 4000 });
         }
       };
       rec.onend = () => {
-        recognizer = null;
-        micBtn.classList.remove('is-listening');
-        micBtn.textContent = t('speakButton');
+        resetMic();
       };
       recognizer = rec;
       micBtn.classList.add('is-listening');
