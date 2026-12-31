@@ -1,385 +1,430 @@
+// Bedaya UI: Nest and Today screens. Data rules live in store.js.
 (function () {
-  const STORAGE_KEY = 'bedaya.tasks.v1';
-  const MAX_PRIORITIES = 3;
-
-  // Returns local calendar day as YYYY-MM-DD so "next day" matches the user's phone clock.
-  function getDayKey(dateInput) {
-    const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
-  // Whole local calendar days since a task was created (never negative).
-  function getPendingAgeDays(createdAt) {
-    if (!createdAt) return null;
-    const created = new Date(createdAt);
-    if (Number.isNaN(created.getTime())) return null;
-
-    const now = new Date();
-    const todayMidnight = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate()
-    );
-    const createdMidnight = new Date(
-      created.getFullYear(),
-      created.getMonth(),
-      created.getDate()
-    );
-    const diffMs = todayMidnight.getTime() - createdMidnight.getTime();
-    return Math.max(0, Math.round(diffMs / 86400000));
-  }
-
-  function formatTaskAge(days, t) {
-    if (days === null) return '';
-    if (days === 0) return t('ageToday');
-    if (days === 1) return t('ageOneDay');
-    return t('ageDays', { count: days });
-  }
-
-  function createId() {
-    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
-      return window.crypto.randomUUID();
-    }
-    return `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  }
-
+  const S = window.BedayaStore;
+  const MAX = S.MAX_PRIORITIES;
   let api = null;
-  let migratedRaw = null;
-  // Last saved fingerprint per task, used to set updatedAt only on real changes.
-  const lastSeen = new Map();
 
-  function normalizeTask(item) {
-    const now = new Date().toISOString();
-    return {
-      id: typeof item.id === 'string' ? item.id : createId(),
-      text: item.text,
-      createdAt: item.createdAt || now,
-      updatedAt: item.updatedAt || item.createdAt || now,
-      completedAt: item.completedAt || null,
-      pinned: Boolean(item.pinned) && !item.completedAt,
-      destination: item.destination === 'nest' ? 'nest' : 'today',
-      source: item.source === 'voice' ? 'voice' : 'text',
-    };
-  }
-
-  // Never overwrite stored data we could not read: keep a copy of it first.
-  let canSave = true;
-  let dataWasDamaged = false;
-
-  // Stored format v2: { schemaVersion: 2, tasks: [...] }. Format v1 was a bare array.
-  function loadTasks() {
-    let raw = null;
-    try {
-      raw = localStorage.getItem(STORAGE_KEY);
-    } catch {
-      canSave = false;
-      return [];
-    }
-    if (!raw) return [];
-
-    let parsed = null;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      parsed = null;
-    }
-
-    let list = null;
-    if (Array.isArray(parsed)) {
-      list = parsed;
-      migratedRaw = raw;
-    } else if (parsed && Array.isArray(parsed.tasks)) {
-      list = parsed.tasks;
-    }
-
-    const isValid = (task) => Boolean(task) && typeof task.text === 'string';
-    if (list && list.every(isValid)) return list.map(normalizeTask);
-
-    dataWasDamaged = true;
-    try {
-      localStorage.setItem(`${STORAGE_KEY}.damaged-${Date.now()}`, raw);
-    } catch {
-      canSave = false;
-    }
-    return list ? list.filter(isValid).map(normalizeTask) : [];
-  }
-
-  function saveTasks(tasks) {
-    if (!canSave) return;
-    const now = new Date().toISOString();
-    tasks.forEach((task) => {
-      const fingerprint = JSON.stringify({ ...task, updatedAt: null });
-      if (lastSeen.has(task.id) && lastSeen.get(task.id) !== fingerprint) {
-        task.updatedAt = now;
-      }
-      lastSeen.set(task.id, fingerprint);
-    });
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ schemaVersion: 2, tasks })
-      );
-    } catch {
-      // Ignore storage quota/privacy mode errors gracefully.
-    }
-  }
-
-  // Keep unfinished tasks forever; keep completed tasks only for the day they were finished.
-  function pruneExpiredCompleted(tasks) {
-    const today = getDayKey(new Date());
-    return tasks.filter((task) => {
-      if (!task || typeof task.text !== 'string') return false;
-      if (!task.completedAt) return true;
-      return getDayKey(task.completedAt) === today;
-    });
-  }
-
-  function createCheckIcon() {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 20 20');
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('aria-hidden', 'true');
-
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', 'M4.5 10.5L8.2 14.2L15.5 6');
-    path.setAttribute('stroke', 'currentColor');
-    path.setAttribute('stroke-width', '2.4');
-    path.setAttribute('stroke-linecap', 'round');
-    path.setAttribute('stroke-linejoin', 'round');
-
-    svg.appendChild(path);
-    return svg;
-  }
-
-  function createStarIcon(filled) {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('fill', filled ? 'currentColor' : 'none');
-    svg.setAttribute('aria-hidden', 'true');
-
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute(
-      'd',
-      'M12 3.8l2.52 5.1 5.63.82-4.08 3.97.96 5.61L12 16.65 6.97 19.3l.96-5.61-4.08-3.97 5.63-.82L12 3.8z'
-    );
-    path.setAttribute('stroke', 'currentColor');
-    path.setAttribute('stroke-width', '1.8');
-    path.setAttribute('stroke-linecap', 'round');
-    path.setAttribute('stroke-linejoin', 'round');
-
-    svg.appendChild(path);
-    return svg;
-  }
-
-  function createTrashIcon() {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('aria-hidden', 'true');
-
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute(
-      'd',
-      'M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m-8 0l1 12a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2l1-12'
-    );
-    path.setAttribute('stroke', 'currentColor');
-    path.setAttribute('stroke-width', '1.8');
-    path.setAttribute('stroke-linecap', 'round');
-    path.setAttribute('stroke-linejoin', 'round');
-
-    svg.appendChild(path);
-    return svg;
-  }
-
-  function createEditIcon() {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('aria-hidden', 'true');
-
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute(
-      'd',
-      'M4 20h4l10.5-10.5a2.12 2.12 0 0 0-3-3L5 17v3zM13.5 7.5l3 3'
-    );
-    path.setAttribute('stroke', 'currentColor');
-    path.setAttribute('stroke-width', '1.8');
-    path.setAttribute('stroke-linecap', 'round');
-    path.setAttribute('stroke-linejoin', 'round');
-
-    svg.appendChild(path);
-    return svg;
-  }
-
-  function createEmptyIcon() {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('aria-hidden', 'true');
-
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute(
-      'd',
-      'M12 4v2m5.66.34l-1.42 1.42M20 12h-2M6 12H4m3.76-4.24L6.34 6.34M7 17h10M8 14a4 4 0 0 1 8 0'
-    );
-    path.setAttribute('stroke', 'currentColor');
-    path.setAttribute('stroke-width', '1.8');
-    path.setAttribute('stroke-linecap', 'round');
-    path.setAttribute('stroke-linejoin', 'round');
-
-    svg.appendChild(path);
-    return svg;
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
   }
 
   function init(container, options = {}) {
-    const { t } = window.BedayaI18n;
+    const i18n = window.BedayaI18n;
+    const t = i18n.t;
+    const lang = i18n.getLang();
     const summaryEl = options.summaryEl || null;
+    const dateFmt = new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    const timeFmt = (value) => {
+      const [h, m] = value.split(':').map(Number);
+      const d = new Date(2000, 0, 1, h, m);
+      return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-US', { hour: 'numeric', minute: '2-digit' }).format(d);
+    };
+    const dayLabel = (key) => dateFmt.format(new Date(...key.split('-').map((n, i) => (i === 1 ? Number(n) - 1 : Number(n)))));
 
-    let tasks = pruneExpiredCompleted(loadTasks());
-    if (migratedRaw) {
-      try {
-        localStorage.setItem(`${STORAGE_KEY}.backup-v1-${Date.now()}`, migratedRaw);
-      } catch {
-        canSave = false;
-      }
-    }
-    saveTasks(tasks);
+    let store = S.rollOver(S.loadStore());
+    S.backupIfMigrated();
+    S.saveStore(store);
+    const damaged = S.state.damaged;
 
-    let lastAddedId = null;
     let view = 'nest';
-    let voiceUsed = false;
     let editingId = null;
-    let toastState = null;
-    let lastRenderedDay = getDayKey(new Date());
+    let openMenuId = null;
+    let lastDay = S.todayKey();
+    let undoAction = null;
+    let toastTimer = null;
+    let voiceUsed = false;
 
-    const section = document.createElement('section');
-    section.className = 'tasks-section';
-    section.setAttribute('aria-label', t('tasksSectionLabel'));
+    const persist = () => S.saveStore(store);
+    const find = (id) => store.tasks.find((item) => item.id === id);
 
-    const listArea = document.createElement('div');
-    section.appendChild(listArea);
+    // ---------- Toast with optional Undo ----------
+    const toast = el('div', 'bd-toast');
+    toast.hidden = true;
+    const toastMsg = el('span', 'bd-toast-msg');
+    const toastUndo = el('button', 'bd-toast-undo', t('undoButton'));
+    toastUndo.type = 'button';
+    toast.append(toastMsg, toastUndo);
+    document.body.appendChild(toast);
 
-    // Backup bar: export tasks to a file, or import them back.
-    const backupBar = document.createElement('div');
-    backupBar.className = 'backup-bar';
-
-    const exportBtn = document.createElement('button');
-    exportBtn.type = 'button';
-    exportBtn.className = 'backup-btn';
-    exportBtn.textContent = t('exportButton');
-    exportBtn.addEventListener('click', exportTasks);
-
-    const importBtn = document.createElement('button');
-    importBtn.type = 'button';
-    importBtn.className = 'backup-btn';
-    importBtn.textContent = t('importButton');
-
-    const importInput = document.createElement('input');
-    importInput.type = 'file';
-    importInput.accept = 'application/json,.json';
-    importInput.hidden = true;
-    importBtn.addEventListener('click', () => importInput.click());
-    importInput.addEventListener('change', (event) => {
-      importTasks(event.target.files[0]);
-      event.target.value = '';
+    function showToast(message, onUndo, duration = 5000) {
+      clearTimeout(toastTimer);
+      toastMsg.textContent = message;
+      undoAction = onUndo || null;
+      toastUndo.hidden = !onUndo;
+      toast.hidden = false;
+      toastTimer = setTimeout(() => { toast.hidden = true; undoAction = null; }, duration);
+    }
+    toastUndo.addEventListener('click', () => {
+      const action = undoAction;
+      toast.hidden = true;
+      undoAction = null;
+      if (action) action();
     });
 
-    backupBar.appendChild(exportBtn);
-    backupBar.appendChild(importBtn);
-    backupBar.appendChild(importInput);
-    section.appendChild(backupBar);
+    // ---------- Bottom sheet: details and move ----------
+    const sheetWrap = el('div', 'bd-sheet-wrap');
+    sheetWrap.hidden = true;
+    const sheet = el('div', 'bd-sheet');
+    sheetWrap.appendChild(sheet);
+    document.body.appendChild(sheetWrap);
+    sheetWrap.addEventListener('click', (event) => { if (event.target === sheetWrap) closeSheet(); });
 
-    // Feedback toast (Undo Done & priority notices, sits above the fixed quick-add composer)
-    const toast = document.createElement('div');
-    toast.className = 'task-toast';
-    toast.id = 'task-toast';
-    toast.setAttribute('role', 'status');
-    toast.setAttribute('aria-live', 'polite');
+    function openSheet(title, nodes) {
+      sheet.replaceChildren(el('h2', 'bd-sheet-title', title), ...nodes);
+      sheetWrap.hidden = false;
+    }
+    function closeSheet() {
+      sheetWrap.hidden = true;
+    }
 
-    const toastInner = document.createElement('div');
-    toastInner.className = 'task-toast__inner';
+    function openDetails(id) {
+      const task = find(id);
+      if (!task) return;
+      const rows = [
+        [t('timeLabel'), task.time ? timeFmt(task.time) : t('noTime')],
+        [t('scheduledLabel'), task.scheduledFor ? dayLabel(task.scheduledFor) : t('nestLabel')],
+        [t('priorityLabel'), task.pinned ? t('priorityBadge') : '—'],
+        [t('createdLabel'), dateFmt.format(new Date(task.createdAt))],
+        [t('sourceLabel'), task.source === 'voice' ? t('voiceLabel') : t('typedLabel')],
+      ];
+      const list = el('dl', 'bd-details');
+      rows.forEach(([k, v]) => list.append(el('dt', '', k), el('dd', '', v)));
+      const body = el('p', 'bd-sheet-text', task.text);
+      const edit = el('button', 'bd-btn', t('menuEdit'));
+      edit.type = 'button';
+      edit.addEventListener('click', () => { closeSheet(); startEdit(id); });
+      const close = el('button', 'bd-btn bd-btn-ghost', t('closeLabel'));
+      close.type = 'button';
+      close.addEventListener('click', closeSheet);
+      openSheet(t('detailsTitle'), [body, list, el('div', 'bd-sheet-actions')]);
+      sheet.lastChild.append(edit, close);
+    }
 
-    const toastMessage = document.createElement('p');
-    toastMessage.className = 'task-toast__message';
-    toastMessage.textContent = t('doneToastMessage');
+    function openMove(id) {
+      const options = [
+        ['nest', t('moveNest')],
+        ['today', t('moveToday')],
+        ['tomorrow', t('moveTomorrow')],
+      ];
+      const buttons = options.map(([where, label]) => {
+        const btn = el('button', 'bd-btn bd-btn-wide', label);
+        btn.type = 'button';
+        btn.addEventListener('click', () => { closeSheet(); moveTask(id, where); });
+        return btn;
+      });
+      openSheet(t('moveTitle'), buttons);
+    }
 
-    const toastUndoBtn = document.createElement('button');
-    toastUndoBtn.type = 'button';
-    toastUndoBtn.id = 'task-undo-btn';
-    toastUndoBtn.className = 'task-toast__undo';
-    toastUndoBtn.textContent = t('undoButton');
-    toastUndoBtn.addEventListener('click', undoDone);
+    // ---------- Actions ----------
+    function addTask(raw, source = 'text') {
+      const text = raw.trim();
+      if (!text) return;
+      const task = S.normalizeTask({
+        text,
+        createdAt: S.nowIso(),
+        scheduledFor: view === 'today' ? S.todayKey() : null,
+        source: source === 'voice' ? 'voice' : 'text',
+      });
+      store.tasks.unshift(task);
+      persist();
+      render();
+    }
 
-    toastInner.appendChild(toastMessage);
-    toastInner.appendChild(toastUndoBtn);
-    toast.appendChild(toastInner);
+    function toggleTask(id) {
+      const task = find(id);
+      if (!task) return;
+      if (task.completedAt) {
+        task.completedAt = null;
+        persist();
+        render();
+        return;
+      }
+      const wasPinned = task.pinned;
+      task.completedAt = S.nowIso();
+      task.pinned = false;
+      persist();
+      render();
+      showToast(t('doneToastMessage'), () => {
+        const back = find(id);
+        if (!back) return;
+        back.completedAt = null;
+        back.pinned = wasPinned && S.activePinnedCount(store.tasks) < MAX;
+        persist();
+        render();
+      });
+    }
 
-    // Fixed bottom quick-add composer
-    const composer = document.createElement('div');
-    composer.className = 'task-composer';
+    function deleteTask(id) {
+      const index = store.tasks.findIndex((item) => item.id === id);
+      if (index === -1) return;
+      const [removed] = store.tasks.splice(index, 1);
+      if (editingId === id) editingId = null;
+      openMenuId = null;
+      persist();
+      render();
+      showToast(t('deletedToastMessage'), () => {
+        store.tasks.splice(Math.min(index, store.tasks.length), 0, removed);
+        persist();
+        render();
+      });
+    }
 
-    const form = document.createElement('form');
-    form.className = 'task-composer__form';
-    form.setAttribute('autocomplete', 'off');
+    function togglePriority(id) {
+      const task = find(id);
+      if (!task || task.completedAt) return;
+      openMenuId = null;
+      if (task.pinned) {
+        task.pinned = false;
+      } else if (S.activePinnedCount(store.tasks) >= MAX) {
+        showToast(t('priorityLimitReached'));
+        render();
+        return;
+      } else {
+        task.pinned = true;
+      }
+      persist();
+      render();
+    }
 
-    const inputLabel = document.createElement('label');
-    inputLabel.className = 'sr-only';
-    inputLabel.setAttribute('for', 'task-input');
-    inputLabel.textContent = t('addInputLabel');
+    function moveTask(id, where) {
+      const task = find(id);
+      if (!task) return;
+      const today = S.todayKey();
+      task.scheduledFor = where === 'nest' ? null : where === 'today' ? today : S.shiftDay(today, 1);
+      openMenuId = null;
+      persist();
+      render();
+      showToast(t('movedToast').replace('{where}', where === 'nest' ? t('moveNest') : where === 'today' ? t('moveToday') : t('moveTomorrow')));
+    }
 
-    const input = document.createElement('input');
+    function startEdit(id) {
+      editingId = id;
+      openMenuId = null;
+      render();
+    }
+
+    function saveEdit(id, text, time) {
+      const task = find(id);
+      editingId = null;
+      if (task && text.trim()) {
+        task.text = text.trim();
+        task.time = S.normalizeTime(time);
+        persist();
+      }
+      render();
+    }
+
+    // ---------- Item rendering ----------
+    function editForm(task) {
+      const li = el('li', 'bd-item is-editing');
+      const form = el('form', 'bd-edit');
+      const input = el('input', 'bd-edit-text');
+      input.value = task.text;
+      input.setAttribute('aria-label', t('editInputLabel'));
+      const time = el('input', 'bd-edit-time');
+      time.type = 'time';
+      time.value = task.time || '';
+      time.setAttribute('aria-label', t('timeLabel'));
+      const save = el('button', 'bd-btn', t('saveEdit'));
+      save.type = 'submit';
+      const cancel = el('button', 'bd-btn bd-btn-ghost', t('cancelEdit'));
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => { editingId = null; render(); });
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        saveEdit(task.id, input.value, time.value);
+      });
+      form.append(input, time, el('div', 'bd-edit-actions'));
+      form.lastChild.append(save, cancel);
+      li.appendChild(form);
+      return li;
+    }
+
+    function menu(task) {
+      const box = el('div', 'bd-menu');
+      box.setAttribute('role', 'menu');
+      const items = [
+        [t('menuEdit'), () => startEdit(task.id)],
+        [task.pinned ? t('menuUnpin') : t('menuPriority'), () => togglePriority(task.id)],
+        [t('menuMove'), () => { openMenuId = null; openMove(task.id); }],
+        [t('menuDelete'), () => deleteTask(task.id)],
+      ];
+      items.forEach(([label, action]) => {
+        const btn = el('button', 'bd-menu-item', label);
+        btn.type = 'button';
+        btn.setAttribute('role', 'menuitem');
+        btn.addEventListener('click', (event) => { event.stopPropagation(); action(); });
+        box.appendChild(btn);
+      });
+      return box;
+    }
+
+    function taskItem(task, section) {
+      if (editingId === task.id && !task.completedAt) return editForm(task);
+      const done = Boolean(task.completedAt);
+      const li = el('li', `bd-item${done ? ' is-done' : ''}${task.pinned && !done ? ' is-priority' : ''}${section === 'overdue' ? ' is-overdue' : ''}`);
+      li.dataset.id = task.id;
+
+      const check = el('button', 'bd-check');
+      check.type = 'button';
+      check.setAttribute('aria-label', done ? t('markIncomplete') : t('markComplete'));
+      check.setAttribute('aria-pressed', String(done));
+      check.addEventListener('click', () => toggleTask(task.id));
+
+      const body = el('div', 'bd-body');
+      const title = el('button', 'bd-title', task.text);
+      title.type = 'button';
+      if (task.source === 'voice') title.dataset.voice = t('voiceLabel');
+      title.addEventListener('click', () => openDetails(task.id));
+
+      const meta = el('div', 'bd-meta');
+      if (task.time) meta.appendChild(el('span', 'bd-time', timeFmt(task.time)));
+      if (section === 'overdue' && task.scheduledFor) meta.appendChild(el('span', 'bd-date', dayLabel(task.scheduledFor)));
+      if (task.pinned && !done) meta.appendChild(el('span', 'bd-badge', t('priorityBadge')));
+      body.append(title, meta);
+      li.append(check, body);
+
+      if (!done) {
+        const more = el('button', 'bd-more', '⋯');
+        more.type = 'button';
+        more.setAttribute('aria-label', t('taskActions'));
+        more.setAttribute('aria-expanded', String(openMenuId === task.id));
+        more.addEventListener('click', (event) => {
+          event.stopPropagation();
+          openMenuId = openMenuId === task.id ? null : task.id;
+          render();
+        });
+        li.appendChild(more);
+        if (openMenuId === task.id) li.appendChild(menu(task));
+      }
+      return li;
+    }
+
+    function section(label, hint, items, section) {
+      const wrap = el('section', `bd-section bd-section-${section}`);
+      const head = el('header', 'bd-section-head');
+      head.appendChild(el('h3', 'bd-section-title', label));
+      head.appendChild(el('span', 'bd-section-count', String(items.length)));
+      wrap.appendChild(head);
+      if (hint) wrap.appendChild(el('p', 'bd-section-hint', hint));
+      const ul = el('ul', 'bd-list');
+      items.forEach((task) => ul.appendChild(taskItem(task, section)));
+      wrap.appendChild(ul);
+      return wrap;
+    }
+
+    function empty(titleKey, bodyKey) {
+      const box = el('div', 'bd-empty');
+      box.append(el('h3', 'bd-empty-title', t(titleKey)), el('p', 'bd-empty-body', t(bodyKey)));
+      return box;
+    }
+
+    // ---------- Screens ----------
+    const listArea = el('div', 'bd-screen');
+
+    function renderNest() {
+      const items = store.tasks.filter((task) => !task.completedAt && !task.scheduledFor);
+      listArea.replaceChildren();
+      listArea.className = 'bd-screen bd-density-spacious';
+      if (items.length === 0) {
+        listArea.appendChild(empty('nestEmptyTitle', 'nestEmptyBody'));
+      } else {
+        listArea.appendChild(section(t('sectionNest'), '', items, 'nest'));
+      }
+      if (summaryEl) summaryEl.textContent = items.length === 0 ? t('summaryEmpty') : t('summaryRemaining').replace('{count}', String(items.length));
+    }
+
+    function renderToday() {
+      const today = S.byTime(S.selectToday(store.tasks));
+      const overdue = S.selectOverdue(store.tasks);
+      const completed = S.selectCompletedToday(store.tasks);
+      const total = today.length + completed.length;
+      const visible = today.length + overdue.length + completed.length;
+      const density = visible <= 3 ? 'spacious' : visible <= 8 ? 'balanced' : visible <= 15 ? 'compact' : 'grouped';
+
+      listArea.replaceChildren();
+      listArea.className = `bd-screen bd-density-${density}`;
+
+      // Daily progress
+      const progress = el('div', 'bd-progress');
+      const pct = total === 0 ? 0 : Math.round((completed.length / total) * 100);
+      const label = el('p', 'bd-progress-label', t('progressText').replace('{done}', String(completed.length)).replace('{total}', String(total)));
+      const bar = el('div', 'bd-progress-bar');
+      const fill = el('div', 'bd-progress-fill');
+      fill.style.width = `${pct}%`;
+      bar.appendChild(fill);
+      progress.append(label, bar);
+      listArea.appendChild(progress);
+
+      if (visible === 0) {
+        listArea.appendChild(empty('todayEmptyTitle', 'todayEmptyBody'));
+      } else {
+        if (today.length) listArea.appendChild(section(t('sectionToday'), '', today, 'today'));
+        if (overdue.length) listArea.appendChild(section(t('sectionOverdue'), t('overdueHint'), overdue, 'overdue'));
+        if (completed.length) listArea.appendChild(section(t('sectionCompleted'), '', completed, 'completed'));
+      }
+      if (summaryEl) summaryEl.textContent = '';
+    }
+
+    function render() {
+      if (openMenuId && !find(openMenuId)) openMenuId = null;
+      if (view === 'today') renderToday();
+      else renderNest();
+      const existing = container.querySelector('.bd-screen');
+      if (!existing) container.prepend(listArea);
+    }
+
+    // Close the ⋯ menu on any outside tap
+    document.addEventListener('click', () => {
+      if (openMenuId) { openMenuId = null; render(); }
+    });
+
+    // Day change while the app stays open
+    setInterval(() => {
+      if (S.todayKey() !== lastDay) {
+        lastDay = S.todayKey();
+        store = S.rollOver(store);
+        persist();
+        render();
+      }
+    }, 60000);
+
+    // ---------- Composer (Speak / Type / Capture) ----------
+    let composer = document.querySelector('.task-composer');
+    if (!composer) {
+      composer = el('div', 'task-composer');
+      document.body.appendChild(composer);
+    }
+    const form = el('form', 'task-composer__form');
+    const input = el('input', 'task-input');
     input.id = 'task-input';
-    input.className = 'task-input';
-    input.type = 'text';
-    input.setAttribute('dir', 'auto');
-    input.setAttribute('enterkeyhint', 'done');
     input.placeholder = t('addPlaceholder');
-
-    const addBtn = document.createElement('button');
+    input.setAttribute('aria-label', t('addInputLabel'));
+    const addBtn = el('button', 'task-add-btn', t('captureButton'));
     addBtn.id = 'task-add-btn';
-    addBtn.className = 'task-add-btn';
     addBtn.type = 'submit';
-    addBtn.textContent = t('captureButton');
-
-    form.appendChild(inputLabel);
-    form.appendChild(input);
-    form.appendChild(addBtn);
-    composer.appendChild(form);
-
-    // Quick capture chips: Speak (voice to text) and Type (focus the field).
-    const chipRow = document.createElement('div');
-    chipRow.className = 'task-chips';
+    const chipRow = el('div', 'task-chips');
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     let recognizer = null;
-
-    const micBtn = document.createElement('button');
+    const micBtn = el('button', 'task-chip-btn', t('speakButton'));
     micBtn.type = 'button';
-    micBtn.className = 'task-chip-btn';
-    micBtn.textContent = t('speakButton');
     if (!SpeechRec) micBtn.hidden = true;
-    // Put the Speak button back to its idle state, whatever ended the session.
     function resetMic() {
       recognizer = null;
       micBtn.classList.remove('is-listening');
       micBtn.textContent = t('speakButton');
     }
-
     micBtn.addEventListener('click', () => {
       if (recognizer) {
-        // A session is still marked as running: stop it and reset, so the next tap starts fresh.
-        try {
-          recognizer.abort();
-        } catch {
-          // Already stopped.
-        }
+        try { recognizer.abort(); } catch { /* already stopped */ }
         resetMic();
         return;
       }
       const rec = new SpeechRec();
-      rec.lang = window.BedayaI18n.getLang() === 'ar' ? 'ar-EG' : 'en-US';
+      rec.lang = lang === 'ar' ? 'ar-EG' : 'en-US';
       rec.interimResults = true;
       rec.continuous = false;
       const base = input.value ? `${input.value} ` : '';
@@ -395,644 +440,99 @@
         voiceUsed = true;
       };
       rec.onerror = (event) => {
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          showToast(t('micDenied'), { duration: 5000 });
-        } else if (event.error === 'network') {
-          showToast(t('voiceNeedsInternet'), { duration: 5000 });
-        } else if (event.error === 'no-speech' || event.error === 'audio-capture') {
-          showToast(t('voiceNoSpeech'), { duration: 4000 });
-        }
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') showToast(t('micDenied'), null, 5000);
+        else if (event.error === 'network') showToast(t('voiceNeedsInternet'), null, 5000);
+        else if (event.error === 'no-speech' || event.error === 'audio-capture') showToast(t('voiceNoSpeech'), null, 4000);
       };
-      rec.onend = () => {
-        resetMic();
-      };
+      rec.onend = () => resetMic();
       recognizer = rec;
       micBtn.classList.add('is-listening');
       micBtn.textContent = t('stopButton');
       rec.start();
     });
-
-    const typeBtn = document.createElement('button');
+    const typeBtn = el('button', 'task-chip-btn', t('typeButton'));
     typeBtn.type = 'button';
-    typeBtn.className = 'task-chip-btn';
-    typeBtn.textContent = t('typeButton');
     typeBtn.addEventListener('click', () => input.focus());
-
-    chipRow.appendChild(micBtn);
-    chipRow.appendChild(typeBtn);
-    composer.insertBefore(chipRow, form);
-
-    container.replaceChildren(section);
-    document.body.appendChild(toast);
-    document.body.appendChild(composer);
-
-    function hideToast() {
-      if (toastState && toastState.timerId) {
-        clearTimeout(toastState.timerId);
-      }
-      toastState = null;
-      toast.classList.remove('is-visible');
-    }
-
-    function showToast(message, options = {}) {
-      const undoTaskId = options.undoTaskId || null;
-      const deleted = options.deleted || null;
-      const canUndo = Boolean(undoTaskId || deleted);
-      const duration = options.duration || (canUndo ? 5000 : 3200);
-
-      if (toastState && toastState.timerId) {
-        clearTimeout(toastState.timerId);
-      }
-
-      toastMessage.textContent = message;
-      toastUndoBtn.hidden = !canUndo;
-      toast.classList.add('is-visible');
-      const timerId = setTimeout(hideToast, duration);
-      toastState = { undoTaskId, deleted, timerId };
-    }
-
-    function getActivePinnedCount() {
-      return tasks.filter((task) => !task.completedAt && Boolean(task.pinned))
-        .length;
-    }
-
-    function updateSummary() {
-      if (!summaryEl) return;
-      const inView = tasks.filter((task) => task.destination === view);
-      const total = inView.length;
-      const remaining = inView.filter((task) => !task.completedAt).length;
-
-      summaryEl.classList.toggle('is-empty', total === 0);
-
-      if (total === 0) {
-        summaryEl.textContent = t('summaryEmpty');
-      } else if (remaining === 0) {
-        summaryEl.textContent = t('summaryAllDone');
-      } else {
-        summaryEl.textContent = t('summaryRemaining', { count: remaining });
-      }
-    }
-
-    function createEditTaskElement(task) {
-      const li = document.createElement('li');
-      li.className = 'task-item is-editing';
-      if (task.pinned) li.classList.add('is-priority');
-      li.dataset.id = task.id;
-
-      const editForm = document.createElement('form');
-      editForm.className = 'task-edit-form';
-      editForm.setAttribute('autocomplete', 'off');
-
-      const editLabel = document.createElement('label');
-      editLabel.className = 'sr-only';
-      editLabel.setAttribute('for', `task-edit-input-${task.id}`);
-      editLabel.textContent = t('editInputLabel');
-
-      const editInput = document.createElement('input');
-      editInput.id = `task-edit-input-${task.id}`;
-      editInput.className = 'task-edit-input';
-      editInput.type = 'text';
-      editInput.value = task.text;
-      editInput.setAttribute('dir', 'auto');
-      editInput.setAttribute('enterkeyhint', 'done');
-
-      editInput.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          cancelEdit();
-        }
-      });
-
-      const editActions = document.createElement('div');
-      editActions.className = 'task-edit-actions';
-
-      const cancelBtn = document.createElement('button');
-      cancelBtn.type = 'button';
-      cancelBtn.className = 'task-edit-cancel';
-      cancelBtn.textContent = t('cancelEdit');
-      cancelBtn.addEventListener('click', cancelEdit);
-
-      const saveBtn = document.createElement('button');
-      saveBtn.type = 'submit';
-      saveBtn.className = 'task-edit-save';
-      saveBtn.textContent = t('saveEdit');
-
-      editActions.appendChild(cancelBtn);
-      editActions.appendChild(saveBtn);
-
-      editForm.appendChild(editLabel);
-      editForm.appendChild(editInput);
-      editForm.appendChild(editActions);
-
-      editForm.addEventListener('submit', (event) => {
-        event.preventDefault();
-        saveEdit(task.id, editInput.value);
-      });
-
-      li.appendChild(editForm);
-      return li;
-    }
-
-    function createTaskElement(task, activePinnedCount) {
-      const isCompleted = Boolean(task.completedAt);
-      const isPriority = !isCompleted && Boolean(task.pinned);
-
-      if (!isCompleted && task.id === editingId) {
-        return createEditTaskElement(task);
-      }
-
-      const li = document.createElement('li');
-      li.className = 'task-item';
-      li.dataset.id = task.id;
-      if (isCompleted) li.classList.add('is-completed');
-      if (isPriority) li.classList.add('is-priority');
-      if (task.id === lastAddedId) li.classList.add('is-entering');
-
-      const toggleBtn = document.createElement('button');
-      toggleBtn.type = 'button';
-      toggleBtn.className = 'task-toggle';
-      toggleBtn.setAttribute('aria-pressed', String(isCompleted));
-      toggleBtn.setAttribute(
-        'aria-label',
-        isCompleted ? t('markIncomplete') : t('markComplete')
-      );
-
-      const checkbox = document.createElement('span');
-      checkbox.className = 'task-checkbox';
-      checkbox.appendChild(createCheckIcon());
-      toggleBtn.appendChild(checkbox);
-
-      toggleBtn.addEventListener('click', () => toggleTask(task.id));
-
-      const textEl = document.createElement('p');
-      textEl.className = 'task-text';
-      if (task.source === 'voice') textEl.dataset.voice = t('voiceLabel');
-      textEl.setAttribute('dir', 'auto');
-      textEl.textContent = task.text;
-
-      const deleteBtn = document.createElement('button');
-      deleteBtn.type = 'button';
-      deleteBtn.className = 'task-delete';
-      deleteBtn.setAttribute('aria-label', t('deleteTask'));
-      deleteBtn.appendChild(createTrashIcon());
-      deleteBtn.addEventListener('click', () => deleteTask(task.id));
-
-      li.appendChild(toggleBtn);
-
-      if (isCompleted) {
-        li.appendChild(textEl);
-        li.appendChild(deleteBtn);
-        return li;
-      }
-
-      const content = document.createElement('div');
-      content.className = 'task-content';
-      content.appendChild(textEl);
-
-      const footer = document.createElement('div');
-      footer.className = 'task-footer';
-
-      const ageDays = getPendingAgeDays(task.createdAt);
-      const ageEl = document.createElement('span');
-      ageEl.className = 'task-age';
-      if (ageDays !== null && ageDays >= 2) {
-        ageEl.classList.add('is-overdue');
-      }
-      ageEl.textContent = formatTaskAge(ageDays, t);
-
-      const actions = document.createElement('div');
-      actions.className = 'task-actions';
-
-      const pinBtn = document.createElement('button');
-      pinBtn.type = 'button';
-      pinBtn.className = 'task-pin';
-      if (isPriority) {
-        pinBtn.classList.add('is-pinned');
-      } else if (activePinnedCount >= MAX_PRIORITIES) {
-        pinBtn.classList.add('is-limit-reached');
-      }
-      pinBtn.setAttribute('aria-pressed', String(isPriority));
-      pinBtn.setAttribute(
-        'aria-label',
-        isPriority ? t('unpinTask') : t('pinTask')
-      );
-      pinBtn.appendChild(createStarIcon(isPriority));
-      pinBtn.addEventListener('click', () => togglePriority(task.id));
-
-      const editBtn = document.createElement('button');
-      editBtn.type = 'button';
-      editBtn.className = 'task-edit';
-      editBtn.setAttribute('aria-label', t('editTask'));
-      editBtn.appendChild(createEditIcon());
-      editBtn.addEventListener('click', () => startEdit(task.id));
-
-      if (!isCompleted) {
-        const moveBtn = document.createElement('button');
-        moveBtn.type = 'button';
-        moveBtn.className = 'task-move';
-        moveBtn.textContent = task.destination === 'nest' ? t('moveToToday') : t('moveToNest');
-        moveBtn.addEventListener('click', () => moveTask(task.id));
-        actions.appendChild(moveBtn);
-      }
-      actions.appendChild(pinBtn);
-      actions.appendChild(editBtn);
-      actions.appendChild(deleteBtn);
-
-      footer.appendChild(ageEl);
-      footer.appendChild(actions);
-      content.appendChild(footer);
-      li.appendChild(content);
-
-      return li;
-    }
-
-    function render() {
-      lastRenderedDay = getDayKey(new Date());
-      updateSummary();
-
-      const inViewCount = tasks.filter((task) => task.destination === view).length;
-      if (inViewCount === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'tasks-empty';
-        empty.id = 'tasks-empty';
-
-        const iconWrap = document.createElement('div');
-        iconWrap.className = 'tasks-empty__icon';
-        iconWrap.appendChild(createEmptyIcon());
-
-        const title = document.createElement('h2');
-        title.className = 'tasks-empty__title';
-        title.textContent = t(view === 'nest' ? 'nestEmptyTitle' : 'todayEmptyTitle');
-
-        const body = document.createElement('p');
-        body.className = 'tasks-empty__body';
-        body.textContent = t(view === 'nest' ? 'nestEmptyBody' : 'todayEmptyBody');
-
-        empty.appendChild(iconWrap);
-        empty.appendChild(title);
-        empty.appendChild(body);
-        listArea.replaceChildren(empty);
-        return;
-      }
-
-      const inView = tasks.filter((task) => task.destination === view);
-      const activeTasks = inView.filter((task) => !task.completedAt);
-      const priorityTasks = activeTasks.filter((task) => Boolean(task.pinned));
-      const regularActiveTasks = activeTasks.filter(
-        (task) => !Boolean(task.pinned)
-      );
-      const completedTasks = inView.filter((task) => Boolean(task.completedAt));
-      const activePinnedCount = priorityTasks.length;
-
-      const fragment = document.createDocumentFragment();
-
-      if (priorityTasks.length > 0) {
-        const priorityHeader = document.createElement('div');
-        priorityHeader.className = 'tasks-group-header';
-
-        const priorityLabel = document.createElement('p');
-        priorityLabel.className = 'tasks-group-label tasks-group-label--priority';
-        priorityLabel.textContent = t('prioritiesGroupLabel');
-
-        const priorityCount = document.createElement('span');
-        priorityCount.className = 'tasks-group-count';
-        priorityCount.id = 'priority-count';
-        priorityCount.textContent = t('prioritiesCount', {
-          count: activePinnedCount,
-        });
-
-        priorityHeader.appendChild(priorityLabel);
-        priorityHeader.appendChild(priorityCount);
-
-        const priorityList = document.createElement('ul');
-        priorityList.className = 'tasks-list';
-        priorityList.id = 'priority-tasks-list';
-        priorityTasks.forEach((task) => {
-          priorityList.appendChild(createTaskElement(task, activePinnedCount));
-        });
-
-        fragment.appendChild(priorityHeader);
-        fragment.appendChild(priorityList);
-      }
-
-      if (regularActiveTasks.length > 0) {
-        if (priorityTasks.length > 0) {
-          const otherLabel = document.createElement('p');
-          otherLabel.className = 'tasks-group-label';
-          otherLabel.textContent = t('otherTasksGroupLabel');
-          fragment.appendChild(otherLabel);
-        }
-
-        const activeList = document.createElement('ul');
-        activeList.className = 'tasks-list';
-        activeList.id = 'active-tasks-list';
-        regularActiveTasks.forEach((task) => {
-          activeList.appendChild(createTaskElement(task, activePinnedCount));
-        });
-        fragment.appendChild(activeList);
-      }
-
-      if (completedTasks.length > 0) {
-        const groupLabel = document.createElement('p');
-        groupLabel.className = 'tasks-group-label';
-        groupLabel.textContent = t('completedGroupLabel');
-
-        const completedList = document.createElement('ul');
-        completedList.className = 'tasks-list';
-        completedList.id = 'completed-tasks-list';
-        completedTasks.forEach((task) => {
-          completedList.appendChild(createTaskElement(task, activePinnedCount));
-        });
-
-        fragment.appendChild(groupLabel);
-        fragment.appendChild(completedList);
-      }
-
-      listArea.replaceChildren(fragment);
-      lastAddedId = null;
-
-      if (editingId) {
-        const editInput = document.getElementById(`task-edit-input-${editingId}`);
-        if (editInput) {
-          editInput.focus();
-          const len = editInput.value.length;
-          if (typeof editInput.setSelectionRange === 'function') {
-            editInput.setSelectionRange(len, len);
-          }
-        }
-      }
-    }
-
-    function addTask(rawText, source = 'text') {
-      const text = rawText.trim();
-      if (!text) return;
-
-      const newTask = {
-        id: createId(),
-        text,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        completedAt: null,
-        pinned: false,
-        destination: view === 'today' ? 'today' : 'nest',
-        source: source === 'voice' ? 'voice' : 'text',
-      };
-
-      editingId = null;
-      tasks.unshift(newTask);
-      lastAddedId = newTask.id;
-      saveTasks(tasks);
-      render();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-
-    function togglePriority(id) {
-      const task = tasks.find((item) => item.id === id);
-      if (!task || task.completedAt) return;
-
-      if (task.pinned) {
-        task.pinned = false;
-      } else {
-        if (getActivePinnedCount() >= MAX_PRIORITIES) {
-          showToast(t('priorityLimitReached'), { duration: 3000 });
-          return;
-        }
-        task.pinned = true;
-      }
-
-      saveTasks(tasks);
-      render();
-    }
-
-    function moveTask(id) {
-      const task = tasks.find((item) => item.id === id);
-      if (!task) return;
-      task.destination = task.destination === 'nest' ? 'today' : 'nest';
-      if (editingId === id) editingId = null;
-      saveTasks(tasks);
-      render();
-    }
-
-    function setView(next) {
-      view = next;
-      editingId = null;
-      render();
-    }
-
-    function startEdit(id) {
-      const task = tasks.find((item) => item.id === id);
-      if (!task || task.completedAt) return;
-      editingId = id;
-      render();
-    }
-
-    function saveEdit(id, rawText) {
-      const task = tasks.find((item) => item.id === id);
-      const text = rawText.trim();
-      if (!task || !text) {
-        editingId = null;
-        render();
-        return;
-      }
-
-      task.text = text;
-      editingId = null;
-      saveTasks(tasks);
-      render();
-    }
-
-    function cancelEdit() {
-      editingId = null;
-      render();
-    }
-
-    function restoreCompletedTask(task) {
-      let droppedPriority = false;
-      if (task.pinned && getActivePinnedCount() >= MAX_PRIORITIES) {
-        task.pinned = false;
-        droppedPriority = true;
-      }
-      task.completedAt = null;
-      return droppedPriority;
-    }
-
-    function toggleTask(id) {
-      const task = tasks.find((item) => item.id === id);
-      if (!task) return;
-
-      const markingDone = !task.completedAt;
-      let droppedPriority = false;
-
-      if (markingDone) {
-        task.completedAt = new Date().toISOString();
-      } else {
-        droppedPriority = restoreCompletedTask(task);
-      }
-
-      if (editingId === id) {
-        editingId = null;
-      }
-
-      saveTasks(tasks);
-      render();
-
-      if (markingDone) {
-        showToast(t('doneToastMessage'), { undoTaskId: id, duration: 5000 });
-      } else if (droppedPriority) {
-        showToast(t('restoredWithoutPriority'), { duration: 3600 });
-      } else if (toastState && toastState.undoTaskId === id) {
-        hideToast();
-      }
-    }
-
-    function undoDone() {
-      if (!toastState) return;
-
-      if (toastState.deleted) {
-        const { task: removed, index } = toastState.deleted;
-        hideToast();
-        if (removed.pinned && !removed.completedAt && getActivePinnedCount() >= MAX_PRIORITIES) {
-          removed.pinned = false;
-        }
-        tasks.splice(Math.min(index, tasks.length), 0, removed);
-        saveTasks(tasks);
-        render();
-        return;
-      }
-
-      if (!toastState.undoTaskId) return;
-      const task = tasks.find((item) => item.id === toastState.undoTaskId);
-      hideToast();
-
-      if (!task || !task.completedAt) return;
-      const droppedPriority = restoreCompletedTask(task);
-      saveTasks(tasks);
-      render();
-
-      if (droppedPriority) {
-        showToast(t('restoredWithoutPriority'), { duration: 3600 });
-      }
-    }
-
-    function deleteTask(id) {
-      if (editingId === id) {
-        editingId = null;
-      }
-      if (toastState && toastState.undoTaskId === id) {
-        hideToast();
-      }
-      const index = tasks.findIndex((item) => item.id === id);
-      if (index === -1) return;
-      const [removed] = tasks.splice(index, 1);
-      saveTasks(tasks);
-      render();
-      showToast(t('deletedToastMessage'), { deleted: { task: removed, index } });
-    }
-
-    function exportTasks() {
-      const data = JSON.stringify(
-        { app: 'bedaya', version: 2, exportedAt: new Date().toISOString(), tasks },
-        null,
-        2
-      );
+    chipRow.append(micBtn, typeBtn);
+
+    composer.replaceChildren(chipRow, form);
+    form.replaceChildren(input, addBtn);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      addTask(input.value, voiceUsed ? 'voice' : 'text');
+      input.value = '';
+      voiceUsed = false;
+    });
+
+    // ---------- Backup bar (Export / Import) ----------
+    const backupBar = el('div', 'backup-bar');
+    const exportBtn = el('button', 'backup-btn', t('exportButton'));
+    exportBtn.type = 'button';
+    const importBtn = el('button', 'backup-btn', t('importButton'));
+    importBtn.type = 'button';
+    const importInput = el('input');
+    importInput.type = 'file';
+    importInput.accept = 'application/json,.json';
+    importInput.hidden = true;
+    exportBtn.addEventListener('click', () => {
+      const data = JSON.stringify({ app: 'bedaya', version: 3, exportedAt: S.nowIso(), tasks: store.tasks, archive: store.archive }, null, 2);
       const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url;
-      link.download = `bedaya-backup-${getDayKey(new Date())}.json`;
+      link.download = `bedaya-backup-${S.todayKey()}.json`;
       document.body.appendChild(link);
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast(t('exportedToastMessage'));
-    }
+    });
+    importBtn.addEventListener('click', () => importInput.click());
+    importInput.addEventListener('change', (event) => {
+      importTasks(event.target.files[0]);
+      event.target.value = '';
+    });
+    backupBar.append(exportBtn, importBtn, importInput);
 
     function importTasks(file) {
       if (!file) return;
       const reader = new FileReader();
       reader.onload = () => {
         let parsed = null;
-        try {
-          parsed = JSON.parse(reader.result);
-        } catch {
-          parsed = null;
-        }
-        const list = Array.isArray(parsed)
-          ? parsed
-          : parsed && Array.isArray(parsed.tasks)
-            ? parsed.tasks
-            : null;
-        if (!list || !list.every((item) => item && typeof item.text === 'string')) {
-          showToast(t('importInvalid'), { duration: 4000 });
+        try { parsed = JSON.parse(reader.result); } catch { parsed = null; }
+        const list = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.tasks) ? parsed.tasks : null;
+        const valid = (item) => item && typeof item.text === 'string';
+        if (!list || !list.every(valid)) {
+          showToast(t('importInvalid'), null, 4000);
           return;
         }
         if (!window.confirm(t('importConfirm'))) return;
-
-        tasks = list.map((item) => normalizeTask({ ...item, text: item.text.trim() || '…' }));
-        let pinnedCount = 0;
-        tasks.forEach((item) => {
-          if (!item.pinned) return;
-          if (pinnedCount >= MAX_PRIORITIES) item.pinned = false;
-          else pinnedCount += 1;
+        const archive = parsed && Array.isArray(parsed.archive) ? parsed.archive.filter(valid).map(S.normalizeTask) : [];
+        const tasks = list.map((item) => S.normalizeTask(item));
+        let pinned = 0;
+        tasks.forEach((task) => {
+          if (!task.pinned) return;
+          if (pinned >= MAX) task.pinned = false;
+          else pinned += 1;
         });
-        tasks = pruneExpiredCompleted(tasks);
+        store = S.rollOver({ tasks, archive });
         editingId = null;
-        hideToast();
-        saveTasks(tasks);
+        openMenuId = null;
+        persist();
         render();
         showToast(t('importedToastMessage'));
       };
       reader.readAsText(file);
     }
 
-    function syncDayRollover() {
-      const today = getDayKey(new Date());
-      const cleaned = pruneExpiredCompleted(tasks);
-      const removedAny = cleaned.length !== tasks.length;
-
-      if (removedAny) {
-        tasks = cleaned;
-        if (editingId && !tasks.some((item) => item.id === editingId)) {
-          editingId = null;
-        }
-        if (
-          toastState &&
-          toastState.undoTaskId &&
-          !tasks.some((item) => item.id === toastState.undoTaskId)
-        ) {
-          hideToast();
-        }
-        saveTasks(tasks);
-      }
-
-      if (removedAny || today !== lastRenderedDay) {
-        render();
-      }
-    }
-
-    form.addEventListener('submit', (event) => {
-      event.preventDefault();
-      addTask(input.value, voiceUsed ? 'voice' : 'text');
-      voiceUsed = false;
-      input.value = '';
-      input.focus();
-    });
-
-    // When the user reopens the tab the next day, remove yesterday's completed tasks and refresh task age.
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        syncDayRollover();
-      }
-    });
-
-    // Also roll over if the app stays open past midnight.
-    setInterval(syncDayRollover, 60000);
-
-    api = { setView };
-
+    container.after(backupBar);
     render();
-
-    if (dataWasDamaged) {
-      showToast(t('dataDamaged'), { duration: 8000 });
+    if (damaged) showToast(t('dataDamaged'), null, 8000);
+    api = { setView };
+    function setView(next) {
+      view = next;
+      editingId = null;
+      openMenuId = null;
+      render();
     }
   }
 
