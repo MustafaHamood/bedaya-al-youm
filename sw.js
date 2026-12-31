@@ -1,11 +1,13 @@
 // Network first, so updates show up when online; the saved copy is used when offline.
-const CACHE = 'bedaya-v2';
+const CACHE = 'bedaya-v3';
 const FILES = [
   './',
   'index.html',
   'css/base.css',
   'tasks/tasks.css',
+  'tasks/store.js',
   'tasks/tasks.js',
+  'tasks/today.css',
   'strings.js',
   'manifest.webmanifest',
   'icon-192.png',
